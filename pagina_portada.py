@@ -106,19 +106,33 @@ def _ruptura(w: int, h: int, p: dict) -> str:
 
 
 def _liquidez(w: int, h: int, p: dict) -> str:
-    """Nivel del rango previo, una mecha que lo barre hacia arriba y la vela que vuelve a cerrar adentro, rumbo al otro extremo."""
-    ind, ros, pis, sua = p["INDIGO"], p["ROSA"], p["PISTA"], p["SUAVE"]
-    niv = (f'<line x1="14" y1="22" x2="268" y2="22" stroke="{sua}" stroke-width="1.2" stroke-dasharray="3 3"/>'
-           f'<line x1="14" y1="56" x2="268" y2="56" stroke="{sua}" stroke-width="1.2" stroke-dasharray="3 3"/>')
+    """Rango previo (dos líneas punteadas), flecha que baja y barre el mínimo (pasa por debajo de la línea inferior) y flecha que sube: la reversión."""
+    ind, ros, sua = p["INDIGO"], p["ROSA"], p["SUAVE"]
+    niv = (f'<line x1="14" y1="12" x2="268" y2="12" stroke="{sua}" stroke-width="1.2" stroke-dasharray="3 3"/>'
+           f'<line x1="14" y1="42" x2="268" y2="42" stroke="{sua}" stroke-width="1.2" stroke-dasharray="3 3"/>')
     velas = ""
-    for x, top, bot, col in [(24, 30, 44, sua), (44, 28, 42, sua), (64, 26, 40, sua), (84, 24, 38, sua), (104, 26, 36, sua), (124, 28, 40, sua), (144, 26, 34, sua)]:
+    for x, top, bot in [(24, 20, 34), (42, 18, 32), (60, 22, 36), (78, 19, 33), (96, 21, 35), (114, 18, 31)]:
+        velas += (f'<line x1="{x}" y1="{top - 3}" x2="{x}" y2="{bot + 3}" stroke="{sua}" stroke-width="1.4"/>'
+                  f'<rect x="{x - 4}" y="{top}" width="8" height="{bot - top}" rx="1.5" fill="{sua}"/>')
+    baja = (f'<path d="M134 22 L186 58" stroke="{ros}" stroke-width="2.4" fill="none" stroke-linecap="round"/>'
+            f'<path d="M176 57 L187 59 L184 48" stroke="{ros}" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/>')
+    sube = (f'<path d="M192 58 L262 10" stroke="{ind}" stroke-width="2.4" fill="none" stroke-linecap="round"/>'
+            f'<path d="M251 9 L263 8.5 L258 20" stroke="{ind}" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/>')
+    return f'<svg width="100%" viewBox="0 0 {w} {h}">{niv}{velas}{baja}{sube}</svg>'
+
+
+def _reversion_diaria(w: int, h: int, p: dict) -> str:
+    """Tendencia alcista (media diaria punteada que sube), tres cierres diarios bajistas seguidos y una flecha que sube: el rebote a la media."""
+    ind, ros, sua = p["INDIGO"], p["ROSA"], p["SUAVE"]
+    media = f'<path d="M14 54 L268 20" stroke="{sua}" stroke-width="1.2" stroke-dasharray="3 3" fill="none"/>'
+    velas = ""
+    for x, top, bot, col in [(24, 44, 54, sua), (44, 40, 50, sua), (64, 36, 47, sua), (84, 30, 40, sua),
+                             (104, 26, 37, ros), (124, 31, 42, ros), (144, 37, 48, ros)]:
         velas += (f'<line x1="{x}" y1="{top - 3}" x2="{x}" y2="{bot + 3}" stroke="{col}" stroke-width="1.4"/>'
                   f'<rect x="{x - 4}" y="{top}" width="8" height="{bot - top}" rx="1.5" fill="{col}"/>')
-    barrida = (f'<line x1="170" y1="4" x2="170" y2="36" stroke="{ind}" stroke-width="1.6"/><rect x="166" y="22" width="8" height="12" rx="1.5" fill="{ind}"/>'
-               f'<line x1="192" y1="12" x2="192" y2="46" stroke="{ros}" stroke-width="1.6"/><rect x="188" y="24" width="8" height="18" rx="1.5" fill="{ros}"/>'
-               f'<path d="M212 28 L262 52" stroke="{ros}" stroke-width="2.4" fill="none" stroke-linecap="round"/>'
-               f'<path d="M252 52 L263 53 L259 43" stroke="{ros}" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/>')
-    return f'<svg width="100%" viewBox="0 0 {w} {h}">{niv}{velas}{barrida}</svg>'
+    sube = (f'<path d="M168 50 L258 14" stroke="{ind}" stroke-width="2.4" fill="none" stroke-linecap="round"/>'
+            f'<path d="M247 11 L259 13.5 L252 24" stroke="{ind}" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/>')
+    return f'<svg width="100%" viewBox="0 0 {w} {h}">{media}{velas}{sube}</svg>'
 
 
 def html(p: dict, ruta: dict, oscuro: bool) -> str:
@@ -130,6 +144,7 @@ def html(p: dict, ruta: dict, oscuro: bool) -> str:
         ("sma", "Backtester SMA", "Precio contra una media simple o cruce de dos", _cruce("sma", W, 72, p)),
         ("ruptura", "Backtester Ruptura", "Ruptura del rango de apertura de Nueva York", _ruptura(W, H, p)),
         ("liquidez", "Backtester Liquidez", "Barrida de un nivel y vuelta adentro", _liquidez(W, H, p)),
+        ("reversion_diaria", "Backtester Reversión diaria", "Rebote de corto plazo dentro de la tendencia", _reversion_diaria(W, H, p)),
     ]
     tarjetas = ""
     for k, titulo, desc, img in mods:
