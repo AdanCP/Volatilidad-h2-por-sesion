@@ -1,4 +1,4 @@
-"""Portada de ACPTester: panel de marca a la izquierda y los 4 módulos en tarjetas 2x2. Sin barra lateral.
+"""Portada de ACPTester: panel de marca a la izquierda y los módulos en tarjetas de dos columnas. Sin barra lateral.
 
 Se dibuja como una sola pieza HTML de tamaño fijo (components.html) para que el panel y las tarjetas midan siempre lo mismo.
 Al tocar una tarjeta se "hace clic" en el enlace de esa página dentro del menú oculto de Streamlit, así se navega sin recargar
@@ -12,7 +12,7 @@ import streamlit.components.v1 as components
 import sessions as ses
 import ui_estilo as ui
 
-ALTO = 520      # alto del panel y del bloque de tarjetas (px)
+ALTO = 700      # alto del panel y del bloque de tarjetas (px): tres filas de tarjetas (5 módulos en dos columnas)
 PANEL = 27      # ancho del panel violeta, en % del ancho total
 MARCO = 16      # aire arriba y abajo dentro del iframe, para las sombras
 _HORAS = [.12, .14, .2, .34, .3, .22, .16, .4, .7, .62, .5, .46, .52, .86, 1, .9, .74, .6, .42, .3, .2, .14, .1, .1]
@@ -105,6 +105,22 @@ def _ruptura(w: int, h: int, p: dict) -> str:
     return f'<svg width="100%" viewBox="0 0 {w} {h}">{caja}{velas}{flecha}{hora}</svg>'
 
 
+def _liquidez(w: int, h: int, p: dict) -> str:
+    """Nivel del rango previo, una mecha que lo barre hacia arriba y la vela que vuelve a cerrar adentro, rumbo al otro extremo."""
+    ind, ros, pis, sua = p["INDIGO"], p["ROSA"], p["PISTA"], p["SUAVE"]
+    niv = (f'<line x1="14" y1="22" x2="268" y2="22" stroke="{sua}" stroke-width="1.2" stroke-dasharray="3 3"/>'
+           f'<line x1="14" y1="56" x2="268" y2="56" stroke="{sua}" stroke-width="1.2" stroke-dasharray="3 3"/>')
+    velas = ""
+    for x, top, bot, col in [(24, 30, 44, sua), (44, 28, 42, sua), (64, 26, 40, sua), (84, 24, 38, sua), (104, 26, 36, sua), (124, 28, 40, sua), (144, 26, 34, sua)]:
+        velas += (f'<line x1="{x}" y1="{top - 3}" x2="{x}" y2="{bot + 3}" stroke="{col}" stroke-width="1.4"/>'
+                  f'<rect x="{x - 4}" y="{top}" width="8" height="{bot - top}" rx="1.5" fill="{col}"/>')
+    barrida = (f'<line x1="170" y1="4" x2="170" y2="36" stroke="{ind}" stroke-width="1.6"/><rect x="166" y="22" width="8" height="12" rx="1.5" fill="{ind}"/>'
+               f'<line x1="192" y1="12" x2="192" y2="46" stroke="{ros}" stroke-width="1.6"/><rect x="188" y="24" width="8" height="18" rx="1.5" fill="{ros}"/>'
+               f'<path d="M212 28 L262 52" stroke="{ros}" stroke-width="2.4" fill="none" stroke-linecap="round"/>'
+               f'<path d="M252 52 L263 53 L259 43" stroke="{ros}" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/>')
+    return f'<svg width="100%" viewBox="0 0 {w} {h}">{niv}{velas}{barrida}</svg>'
+
+
 def html(p: dict, ruta: dict, oscuro: bool) -> str:
     """Devuelve el HTML completo de la portada. `p` es la paleta (ui.TEMAS[...]); `ruta` mapea clave -> url_path."""
     W, H = 300, 64
@@ -113,6 +129,7 @@ def html(p: dict, ruta: dict, oscuro: bool) -> str:
         ("ema", "Backtester EMA", "Cruce de dos medias exponenciales", _cruce("ema", W, 72, p)),
         ("sma", "Backtester SMA", "Precio contra una media simple o cruce de dos", _cruce("sma", W, 72, p)),
         ("ruptura", "Backtester Ruptura", "Ruptura del rango de apertura de Nueva York", _ruptura(W, H, p)),
+        ("liquidez", "Backtester Liquidez", "Barrida de un nivel y vuelta adentro", _liquidez(W, H, p)),
     ]
     tarjetas = ""
     for k, titulo, desc, img in mods:
@@ -131,7 +148,7 @@ body{{font-family:"Source Sans","Source Sans Pro","Source Sans 3","Segoe UI",sys
 .pn{{background:{p['SIDE']};border-radius:22px;color:{p['SIDETXT']};display:flex;flex-direction:column;justify-content:center;
   padding:0 6%;{sombra_panel}}}
 .pn h1{{font-size:38px;font-weight:800;letter-spacing:-.03em;margin-top:14px;line-height:1.05;}}
-.g{{display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:28px;}}
+.g{{display:grid;grid-template-columns:1fr 1fr;grid-template-rows:repeat({-(-len(mods) // 2)},1fr);gap:28px;}}
 .cd{{background:{p['CARD']};border-radius:18px;padding:26px 28px 22px;box-shadow:0 6px 22px {p['SHADOW']};display:flex;flex-direction:column;
   text-decoration:none;color:inherit;min-height:0;transition:transform .15s,box-shadow .15s;}}
 a.cd{{cursor:pointer;}}a.cd:hover{{transform:translateY(-3px);box-shadow:0 12px 28px {p['SHADOW']};}}

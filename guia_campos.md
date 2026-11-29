@@ -337,3 +337,38 @@ El botón «Generar bot (.mq5)» de la barra lateral funciona en esta página co
 - **Datos**: el rango y el filtro de tamaño salen de las velas del broker; un hueco en los datos del broker cuenta como vela faltante y el día no opera (el backtest ve el mismo hueco solo si está en el archivo que cargaste). El bot calcula los filtros con las velas que carga el gráfico (2000 por defecto, más las que pida el filtro de tamaño), igual que el bot de EMA.
 - **Desfase del servidor**: el bot se niega a arrancar si el desfase medido no coincide con el configurado (la apertura de Nueva York quedaría mal ubicada).
 - **Noticias**: el calendario económico no existe en el probador de estrategias de MT5 (el filtro queda apagado en esa prueba); en demo y cuenta real sí funciona.
+
+## Backtester Liquidez (página aparte en el menú)
+Toma de liquidez («liquidity sweep») en la apertura de una bolsa. Es independiente de las páginas EMA, SMA y Ruptura. Sirve para índices (Nasdaq 100, DAX, Nikkei): al abrirla no hay ningún símbolo elegido. La idea: antes de la apertura el precio deja un rango y el día anterior deja un máximo y un mínimo; en los primeros minutos del contado el precio a veces se pasa de uno de esos niveles apenas lo suficiente para sacar los stops de los demás y vuelve a cerrar adentro. La estrategia entra en contra de esa barrida: si barrió el máximo, vende; si barrió el mínimo, compra.
+
+### Menú 3: Mercado, niveles, barrida, SL, TP y operaciones por día
+- **Mercado**: Nasdaq 100 (Nueva York, apertura 9:30, cierre del contado 16:00, cierre forzado 15:55), DAX / GER40 (Berlín, 9:00, 17:30, 17:25) o Nikkei / JP225 (Tokio, 9:00, 15:30, 15:25). Al elegirlo se cargan sus horarios, que se pueden editar. Todos son hora local de la bolsa y se corren solos con su horario de verano (Nueva York y Europa cambian en fechas distintas y hay semanas en que no coinciden; Japón no cambia). Debajo se ve la hora equivalente en Argentina. El mercado no se asocia solo al símbolo: elegís el que corresponde al instrumento.
+- **Rango previo desde**: dónde empieza el rango previo. Por defecto es el cierre del contado del día hábil anterior (si ponés una hora anterior a la apertura, es del mismo día). Termina en la apertura. El rango previo recién existe cuando termina su ventana: no se mira el futuro.
+- **Desfase del servidor**: el mismo dato que en el resto de la app. En esta página es único.
+- **Niveles**: rango previo (máximo y mínimo desde el cierre anterior hasta la apertura), día anterior (máximo y mínimo de la sesión de contado completa de ayer) o ambos. Rango mín. y máx. (en ATR diarios, 0 = sin límite): el rango del nivel tiene que medir entre ambos valores; si no, ese nivel se descarta ese día y se cuenta en el embudo.
+- **ATR diario**: promedio del rango verdadero de las últimas N sesiones de contado ya cerradas (14 por defecto). No usa el día de hoy. Si todavía no hay N + 1 sesiones completas, ese día no se opera.
+- **Barrida**: ventana (minutos desde la apertura en los que puede empezar una barrida, 60 por defecto); barrida mínima y máxima en ATR diarios (0,03 y 0,30): se mide en el extremo de la mecha antes de volver, y si se pasa del máximo es una ruptura y se descarta; velas para volver (3): contadas desde la primera vela que supera el nivel, una vela tiene que CERRAR de vuelta adentro. La confirmación es por cierre de vela; la confirmación por cambio de estructura todavía no está.
+- **SL**: más allá del extremo de la mecha, más un margen en ATR diarios (0,02 por defecto).
+- **TP**: extremo opuesto del mismo rango (con el día anterior, el otro extremo de ayer), mitad del rango o RR fijo. Se descarta la operación si su RR queda por debajo del RR mínimo (1,5). El RR máximo (0 = sin tope) limita los objetivos lejanísimos: si el extremo opuesto da más RR que el tope, el TP se acerca al tope.
+- **Operaciones por día**: máximo de operaciones del día, de cualquier lado (1 por defecto). Si hay una posición abierta, las señales siguientes se ignoran. La primera barrida válida del día es la que cuenta; si en la misma vela coinciden varios niveles, vale el rango previo antes que el día anterior y el máximo antes que el mínimo.
+- **Cierre forzado**: a esa hora local se cierra todo a mercado.
+- Se ocultan en esta página: la señal por cruce de medias, el pullback, la reentrada por tendencia, la salida por cruce contrario, el SL anclado a una media y la combinación con reversión. Siguen funcionando el breakeven, el cierre parcial, el cierre por tiempo, las pausas, los retiros, las reglas de la cuenta, los filtros, las noticias y el fin de semana.
+
+### Reglas de la simulación
+- Una vela que toca el SL y el TP a la vez cuenta como SL y queda marcada como ambigua (se cuentan aparte).
+- Los días incompletos (feriados, vela de apertura que falta, hueco de datos, sin historia para el ATR) se saltan y se cuentan aparte en el embudo.
+- El día anterior solo vale como nivel si su sesión de contado está completa (todas las velas entre la apertura y el cierre del contado).
+- Con velas M5 se arma la sesión con las velas que abren entre la apertura y el cierre del contado; el cierre del contado tiene que ser un múltiplo de la vela.
+
+### Resultados: sección «Toma de liquidez»
+Para Todo, In-sample y Out-of-sample: días evaluados y saltados, niveles descartados por tamaño, barridas demasiado largas (era una ruptura), sin volver a tiempo, que volvieron sin llegar al mínimo, barridas válidas, descartadas por RR insuficiente y operaciones tomadas; salidas (TP, SL, cierre forzado y otras) con cantidad y R medio; resultados por tipo de nivel y por lado.
+- **Comparación contra el azar**: entradas al azar dentro de la misma ventana horaria, con el lado al azar y el SL y el RR sacados al azar de las operaciones reales, con el mismo cierre forzado y el mismo máximo por día. Con eso el veredicto puede llegar a «sólida».
+- **Informe para IA**: `operaciones.csv` agrega las columnas `liq_nivel_tipo`, `liq_nivel_lado`, `liq_nivel_precio`, `liq_extremo_mecha`, `liq_rango_atr`, `liq_min_apertura` (minutos desde la apertura hasta la entrada), `liq_rr_objetivo` y `liq_salida` (tp, sl, cierre_forzado, be). `informe.md` suma el embudo y los resultados por nivel y por lado.
+
+### Bot de MT5 de la liquidez
+Se genera con el mismo botón y las mismas condiciones que en las otras páginas (veredicto que lo respalde, símbolo, temporalidad y lote). Parte del bot de EMA y cambia solo lo de la liquidez. El bot solo conoce las zonas Nueva York, Londres, Tokio y Berlín.
+- Arma el día con las velas del gráfico: vela de apertura, ATR diario, rango previo y día anterior (pide la historia que necesita), y avisa si hoy no se opera y por qué.
+- Evalúa al abrir cada vela nueva, sobre la última cerrada, igual que el backtest: recorre las velas desde la apertura y detecta la barrida con las mismas reglas.
+- **Diferencia con el backtest**: el backtest entra al cierre de la vela de confirmación; el bot entra a mercado apenas abre la vela siguiente, con el precio de ese momento. El SL queda más allá de la mecha, el TP se calcula con el precio real de entrada y se aplican el RR mínimo y el tope con ese precio, así que puede diferir por una fracción del movimiento.
+- Cierre forzado a la hora local («CIERRE POR HORA»); estado del día en variables globales (`BOT<magic>_LQDIA`, `_LQN`): un reinicio no duplica entradas.
+- Magic propio (800000 a 889999), distinto de los de EMA y SMA. Todos los mensajes del registro llegan también al celular, uno por día por mensaje repetido.

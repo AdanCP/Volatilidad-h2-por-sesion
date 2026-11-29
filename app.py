@@ -131,6 +131,7 @@ PAG = {
     "ema": st.Page("app_backtest.py", title="Backtester EMA", icon="🧪", url_path="ema"),
     "sma": st.Page("app_backtest_sma.py", title="Backtester SMA", icon="📐", url_path="sma"),
     "ruptura": st.Page("app_backtest_ruptura.py", title="Backtester Ruptura", icon="🔔", url_path="ruptura"),
+    "liquidez": st.Page("app_backtest_liquidez.py", title="Backtester Liquidez", icon="💧", url_path="liquidez"),
 }
 
 

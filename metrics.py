@@ -54,10 +54,13 @@ def resumen(tr: pd.DataFrame, rr: float) -> dict:
             "R_parcial": float(tr["R_parcial"].sum()) if len(tr) and "R_parcial" in tr else 0.0}
 
 
-def azar(P, cfg, lo, hi, n_sig, veces, rng) -> np.ndarray:
+def azar(P, cfg, lo, hi, n_sig, veces, rng, trades=None) -> np.ndarray:
     """Expectativa en R de entradas aleatorias con las mismas reglas de SL, TP y spread."""
     if getattr(cfg, "ruptura", None) is not None:       # la ruptura tiene el SL atado a su rango del dia: no hay entradas al azar equivalentes (no hecho)
         return np.array([])
+    if getattr(cfg, "liquidez", None) is not None:      # toma de liquidez: entradas al azar en la misma ventana, con SL y RR sacados de las operaciones reales
+        import liquidez as liq_
+        return liq_.azar(P, cfg, lo, hi, n_sig, veces, rng, trades if trades is not None else pd.DataFrame(), eng.simular, resumen)
     n_sig = min(n_sig, hi - lo - 1)
     if n_sig < 1 or veces < 1:
         return np.array([])
@@ -85,7 +88,7 @@ def evaluar(df, cfg, oos_pct=0.3, azar_veces=200, semilla=42, contador=None) -> 
         if nombre == "Todo":
             res_todo = r
         s = resumen(r.trades, cfg.rr)
-        base = azar(P, cfg, lo, hi, r.tomados, azar_veces, rng)
+        base = azar(P, cfg, lo, hi, r.tomados, azar_veces, rng, r.trades)
         s["azar_exp_R"] = float(base.mean()) if len(base) else np.nan
         s["mejor_que_%azar"] = (100 * float((base < s["exp_R"]).mean())
                                  if len(base) and not np.isnan(s["exp_R"]) else np.nan)

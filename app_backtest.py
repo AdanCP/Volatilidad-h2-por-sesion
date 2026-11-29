@@ -26,11 +26,13 @@ import config_io as cio
 import exportar_ia as xia
 import generar_bot as gb
 import generar_bot_ruptura as gbr
+import generar_bot_liquidez as gbl
 import metrics as met
 import noticias as noticias_mod
 import retiros as ret
 import reversion as rev_mod
 import ruptura as rup_mod
+import liquidez as liq_mod
 from dataclasses import replace as replace_cfg
 import ui_estilo as vis
 import veredicto as vd
@@ -43,7 +45,9 @@ import ui_guardar as ug
 
 TIPO = globals().get("TIPO_MEDIA", "ema")       # "sma" lo define app_backtest_sma.py antes de ejecutar este archivo
 ES_SMA = TIPO == "sma"
+ES_LIQ = TIPO == "liquidez"                      # «Backtester Liquidez»: toma de liquidez en la apertura (app_backtest_liquidez.py)
 ES_RUP = TIPO == "ruptura"                       # «Backtester Ruptura»: ruptura del rango de apertura de Nueva York (app_backtest_ruptura.py)
+ES_ESP = ES_RUP or ES_LIQ                       # estrategias que no usan medias (ruptura y liquidez): sin pullback, reentrada, salida por cruce ni reversión
 MEDIA = TIPO.upper()                            # "EMA" o "SMA", para los textos
 _PFX = "" if TIPO == "ema" else TIPO + "_"
 
@@ -126,6 +130,7 @@ def _simbolos_mt5() -> list:
 
 
 TITULO_PAGINA = ("Backtester: ruptura del rango de apertura" if ES_RUP else
+                 "Backtester: toma de liquidez en la apertura" if ES_LIQ else
                  "Backtester: SMA con filtros" if ES_SMA else "Backtester: cruce de EMAs con filtros")
 estado.setdefault("contador", met.ContadorPruebas())
 estado.setdefault("res", None)
@@ -485,12 +490,12 @@ with st.sidebar:
             _acc_lista, _acc_activos = [], {"sl", "tp"}      # acordeón como el de los filtros: un solo bloque abierto a la vez
             st.session_state.setdefault(_clave_abierto("sg"), None)           # todas las tarjetas arrancan cerradas
             st.session_state["_acc_prev_sl"] = st.session_state["_acc_prev_tp"] = True      # siempre activos: no se abren solos
-            st.markdown("**Dirección**" if ES_RUP else "**Señal de entrada**",
-                        help="Qué lados opera la estrategia." if ES_RUP else "Cómo se genera la señal (medias y períodos) y hacia qué lado se opera.")
+            st.markdown("**Dirección**" if ES_ESP else "**Señal de entrada**",
+                        help="Qué lados opera la estrategia." if ES_ESP else "Cómo se genera la señal (medias y períodos) y hacia qué lado se opera.")
             _acc_cab_opc("senal", _acc_lista, "sg")           # los campos van adentro del panel: la tarjeta cerrada mide lo mismo que las demás
             with st.container(key="acc_senal"):
                 modo_senal, media_unica = "cruce", 50
-                if ES_RUP:
+                if ES_ESP:
                     ema_c, ema_l = 20, 50
                 else:
                     if ES_SMA:
@@ -509,7 +514,7 @@ with st.sidebar:
         _sep_filtro()
         with _sub():
             pb_on, pb_pct, pb_ema, pb_velas = False, 50, "corta", 10
-            if not ES_RUP:
+            if not ES_ESP:
                 pb_on = _W(st).checkbox(f"Entrar en pullback a la {MEDIA} (opcional)",
                                     help="Apagado: se entra al cierre de la vela del cruce, como siempre. Encendido: el cruce sigue "
                                          f"siendo la señal, pero la entrada se hace cuando el precio retrocede hacia la {MEDIA}.")
@@ -632,6 +637,116 @@ with st.sidebar:
                 sl_ema_ref, sl_ema_unidad = "cruce", "precio"
                 st.caption("En esta página no se usan el pullback, la reentrada por tendencia, la salida por cruce contrario ni el SL anclado a una media: "
                            "no tienen sentido con la ruptura.")
+        elif ES_LIQ:
+            # ---- Toma de liquidez en la apertura: horarios en hora local de la bolsa; los presets cargan los de cada mercado y se pueden editar
+            with _sub():
+                _hoy_l = date.today()
+                st.markdown("**Mercado**", help="Elige el mercado: se cargan sus horarios por defecto (zona horaria, apertura, cierre del contado y cierre forzado), "
+                            "que podés editar. Todos los horarios son hora local de la bolsa y se corren solos con su horario de verano (Nueva York y Europa cambian "
+                            "en fechas distintas; Japón no cambia). El mercado no se asocia solo al símbolo: elegí el que corresponda al instrumento.")
+                _acc_cab_opc("lmer", _acc_lista, "sg")
+                with st.container(key="acc_lmer"):
+                    _MERC = {v["nombre"]: k for k, v in liq_mod.PRESETS.items()}
+                    liq_mkt = _MERC[_W(st).radio("Mercado", list(_MERC), label_visibility="collapsed", key="liq_mercado")]
+                    _pm = liq_mod.PRESETS[liq_mkt]
+                    liq_tz = _pm["liq_tz"]
+                    def _art_l(min_loc):
+                        try:
+                            from datetime import datetime
+                            from zoneinfo import ZoneInfo
+                            _dt = datetime(_hoy_l.year, _hoy_l.month, _hoy_l.day, int(min_loc) // 60 % 24, int(min_loc) % 60, tzinfo=ZoneInfo(liq_tz)).astimezone(ZoneInfo(sesmod.ZONA_AR))
+                            _dia = "" if _dt.date() == _hoy_l else (" (día anterior)" if _dt.date() < _hoy_l else " (día siguiente)")
+                            return f"{_dt:%H:%M}{_dia}"
+                        except Exception:
+                            return "?"
+                    _hm = lambda t_: t_.hour * 60 + t_.minute
+                    _c1, _c2 = st.columns(2)
+                    liq_ap = _hm(_W(_c1).time_input("Apertura del contado", _hora(_pm["liq_apertura"] // 60, _pm["liq_apertura"] % 60), step=300, key=f"liq_apertura_{liq_mkt}"))
+                    liq_cc = _hm(_W(_c2).time_input("Cierre del contado", _hora(_pm["liq_cierre_contado"] // 60, _pm["liq_cierre_contado"] % 60), step=300, key=f"liq_cierre_contado_{liq_mkt}"))
+                    _c1, _c2 = st.columns(2)
+                    liq_desde = _hm(_W(_c1).time_input("Rango previo desde", _hora(_pm["liq_rango_desde"] // 60, _pm["liq_rango_desde"] % 60), step=300, key=f"liq_rango_desde_{liq_mkt}",
+                                                       help="Donde empieza el rango previo: por defecto, el cierre del contado del día hábil anterior (si es antes de la apertura, es del mismo día). "
+                                                            "Termina en la apertura."))
+                    liq_cf = _hm(_W(_c2).time_input("Cierre forzado", _hora(_pm["liq_cierre_forzado"] // 60, _pm["liq_cierre_forzado"] % 60), step=300, key=f"liq_cierre_forzado_{liq_mkt}",
+                                                    help="A esta hora (hora local de la bolsa) se cierra todo a mercado. Tiene que estar entre la apertura y el cierre del contado."))
+                    st.caption(f"Apertura {liq_mod.hhmm(liq_ap)} = {_art_l(liq_ap)} · cierre del contado {liq_mod.hhmm(liq_cc)} = {_art_l(liq_cc)} · cierre forzado "
+                               f"{liq_mod.hhmm(liq_cf)} = {_art_l(liq_cf)} hora Argentina hoy ({liq_tz}). La diferencia con Argentina cambia unas semanas al año.")
+                    rup_offset = float(_W(st).number_input("Desfase del servidor en invierno (GMT+2 → 2)", -12.0, 14.0, 2.0, 1.0, key="rup_offset",
+                                                           help="Medilo con el mercado abierto (hora de «Observación de mercado» menos GMT). Con el desfase se ubica la apertura "
+                                                                "en la hora del servidor. En esta página es el único desfase: lo usan también el filtro de sesión, las reglas de la cuenta y las noticias."))
+                    rup_dst = bool(_W(st).checkbox("El servidor cambia de hora con EE.UU.", True, key="rup_dst"))
+                if not liq_ap < liq_cc:
+                    st.error("El cierre del contado tiene que ser posterior a la apertura.")
+                elif not liq_ap < liq_cf <= liq_cc:
+                    st.error("El cierre forzado tiene que estar entre la apertura y el cierre del contado.")
+            _sep_filtro()
+            with _sub():
+                st.markdown("**Niveles**", help="Qué nivel se barre. Rango previo: máximo y mínimo desde el cierre del contado anterior hasta la apertura. Día anterior: máximo y "
+                            "mínimo de la sesión de contado completa de ayer. Ambos: los cuatro niveles. El ATR diario sale solo de sesiones de contado ya cerradas.")
+                _acc_cab_opc("lniv", _acc_lista, "sg")
+                with st.container(key="acc_lniv"):
+                    _NIV = {"Rango previo": "rango_previo", "Día anterior": "dia_anterior", "Ambos": "ambos"}
+                    liq_niv = _NIV[_W(st).radio("Niveles", list(_NIV), horizontal=True, label_visibility="collapsed", key="liq_niveles")]
+                    _c1, _c2, _c3 = st.columns(3)
+                    liq_atrp = int(_W(_c1).number_input("ATR diario (sesiones)", 1, 200, 14, 1, key="liq_atr_periodo"))
+                    liq_rmin = float(_W(_c2).number_input("Rango mín. (ATR)", 0.0, 50.0, 0.0, 0.05, key="liq_rango_min",
+                                                          help="Tamaño del rango del nivel, en ATR diarios. 0 = sin mínimo."))
+                    liq_rmax = float(_W(_c3).number_input("Rango máx. (ATR)", 0.0, 50.0, 0.0, 0.05, key="liq_rango_max",
+                                                          help="0 = sin máximo. Los rangos fuera de tamaño se descartan y se cuentan en el embudo."))
+            _sep_filtro()
+            with _sub():
+                st.markdown("**Barrida**", help="Dentro de la ventana tras la apertura, el precio supera un nivel (el extremo de la mecha) por al menos el mínimo y no más del máximo "
+                            "(si se pasa más, es una ruptura y se descarta). Dentro de N velas, contadas desde la primera que supera el nivel, una vela tiene que CERRAR de vuelta "
+                            "adentro: se entra a su cierre en contra de la barrida (barrida del máximo = venta; del mínimo = compra).")
+                _acc_cab_opc("lbar", _acc_lista, "sg")
+                with st.container(key="acc_lbar"):
+                    _c1, _c2 = st.columns(2)
+                    liq_vent = int(_W(_c1).number_input("Ventana (min tras la apertura)", 1, 600, 60, 5, key="liq_ventana"))
+                    liq_vret = int(_W(_c2).number_input("Velas para volver adentro", 1, 50, 3, 1, key="liq_velas_retorno"))
+                    _c1, _c2 = st.columns(2)
+                    liq_bmin = float(_W(_c1).number_input("Barrida mín. (ATR)", 0.0, 5.0, 0.03, 0.01, format="%.3f", key="liq_barrida_min"))
+                    liq_bmax = float(_W(_c2).number_input("Barrida máx. (ATR)", 0.01, 5.0, 0.30, 0.01, format="%.3f", key="liq_barrida_max"))
+                    if not liq_bmax > liq_bmin:
+                        st.error("La barrida máxima tiene que ser mayor que la mínima.")
+                    st.caption("La confirmación es por cierre de vela dentro del nivel. La confirmación por cambio de estructura todavía no está.")
+            _sep_filtro()
+            with _sub():
+                st.markdown("**Stop Loss (SL)**", help="El SL va más allá del extremo de la mecha de la barrida, más un margen en ATR diarios.")
+                _acc_cab_opc("lsl", _acc_lista, "sg")
+                with st.container(key="acc_lsl"):
+                    liq_slm = float(_W(st).number_input("Margen más allá de la mecha (ATR)", 0.0, 5.0, 0.02, 0.01, format="%.3f", key="liq_sl_margen"))
+            _sep_filtro()
+            with _sub():
+                st.markdown("**Take Profit (TP)**", help="Extremo opuesto: el otro extremo del mismo rango (con el día anterior, el otro extremo de ayer). Mitad del rango: el punto "
+                            "medio. RR fijo: el RR indicado. Se descarta la operación si su RR queda por debajo del mínimo; el tope evita objetivos lejanísimos (0 = sin tope).")
+                _acc_cab_opc("ltp", _acc_lista, "sg")
+                with st.container(key="acc_ltp"):
+                    _OBJ = {"Extremo opuesto": "extremo_opuesto", "Mitad del rango": "mitad_rango", "RR fijo": "rr"}
+                    liq_obj = _OBJ[_W(st).radio("Objetivo", list(_OBJ), horizontal=True, label_visibility="collapsed", key="liq_objetivo")]
+                    liq_rrv = 2.0
+                    if liq_obj == "rr":
+                        liq_rrv = float(_W(st).number_input("RR (1:x)", 1.0, 10.0, 2.0, 0.5, key="liq_rr"))
+                    _c1, _c2 = st.columns(2)
+                    liq_rrmin = float(_W(_c1).number_input("RR mínimo", 0.0, 50.0, 1.5, 0.1, key="liq_rr_min"))
+                    liq_rrmax = float(_W(_c2).number_input("RR máximo (0 = sin tope)", 0.0, 50.0, 0.0, 0.5, key="liq_rr_max"))
+                    if liq_rrmax and liq_rrmax < liq_rrmin:
+                        st.error("El RR máximo no puede ser menor que el mínimo.")
+                rr = float(max(1.0, min(10.0, liq_rrv)))
+            _sep_filtro()
+            with _sub():
+                st.markdown("**Operaciones por día**", help="Máximo de operaciones por día de mercado (de cualquier lado). La primera barrida válida del día es la que cuenta; "
+                            "si hay una posición abierta, las señales siguientes se ignoran.")
+                _acc_cab_opc("lops", _acc_lista, "sg")
+                with st.container(key="acc_lops"):
+                    liq_ops = int(_W(st).number_input("Máximo por día", 1, 10, 1, 1, key="liq_max_ops"))
+            _sep_filtro()
+            with _sub():
+                modo_senal, media_unica, ema_c, ema_l = "cruce", 50, 20, 50
+                salida_modo, tp_modo, sl_usd, tp_usd = "rr", TP_RR, 0.0, 0.0
+                sl_modo, sl_valor = SL_PCT, 1.0
+                sl_ema_ref, sl_ema_unidad = "cruce", "precio"
+                st.caption("En esta página no se usan el pullback, la reentrada por tendencia, la salida por cruce contrario ni el SL anclado a una media: "
+                           "no tienen sentido con la toma de liquidez. El breakeven, las pausas, los retiros y las reglas de la cuenta funcionan igual.")
         else:
             with _sub():
                 _sal_cruce = modo_senal == "cruce"
@@ -816,7 +931,7 @@ with st.sidebar:
             re_adx_on, re_adx_min, re_di, re_cre_on, re_cre_n = True, 25.0, True, False, 3
             re_sl_ui, re_sl_val, re_rr_on, re_rr_val, re_lote_on, re_lote_val = "igual", 0.0, False, 1.0, True, 1.0
             reent_on = False
-        if not ES_RUP:
+        if not ES_ESP:
             _sep_filtro()
             with _sub():
                 st.markdown("**Reentrada (opcional)**",
@@ -1131,7 +1246,7 @@ with st.sidebar:
                                  "Medila con el mercado abierto.")
                 _acc_cab_opc("srv", _acc_lista, "ses")
                 with st.container(key="acc_srv"):
-                    if ES_RUP:
+                    if ES_ESP:
                         offset, dst = rup_offset, rup_dst
                         st.caption("El desfase del servidor es el del menú 3 (el mismo para toda la página).")
                     else:
@@ -1243,7 +1358,7 @@ with st.sidebar:
                 st.caption("La consistencia actúa sobre los retiros: tildá «Retirar al llegar al objetivo» en el menú 7 para usarla.")
         _sep_filtro()
         with _sub():
-            if ES_RUP:
+            if ES_ESP:
                 offset_dia = rup_offset
                 st.caption("El desfase del servidor es el del menú 3 (el mismo para toda la página).")
             else:
@@ -1390,8 +1505,8 @@ with st.sidebar:
         if _ocultos_rg:
             st.markdown("<style>" + ",".join(_ocultos_rg) + "{display:none !important;}</style>", unsafe_allow_html=True)
 
-    with (st.container() if ES_RUP else st.expander("10. Combinar con una estrategia de reversión", expanded=False)):   # la ruptura no combina con reversión: menú oculto
-        rv_on = False if ES_RUP else _W(st).checkbox("Combinar con una estrategia de reversión a la media", key="rv_activo",
+    with (st.container() if ES_ESP else st.expander("10. Combinar con una estrategia de reversión", expanded=False)):   # la ruptura no combina con reversión: menú oculto
+        rv_on = False if ES_ESP else _W(st).checkbox("Combinar con una estrategia de reversión a la media", key="rv_activo",
                                 help="Suma una segunda estrategia que opera en contra de los extremos, pensada para los mercados laterales donde el "
                                      "cruce pierde. Usa los mismos datos, spread, reglas de la cuenta, noticias y fin de semana; tiene su propio "
                                      "horario, cierre por tiempo y breakeven. Apagada, todo el análisis queda igual que sin este menú.")
@@ -1407,7 +1522,7 @@ with st.sidebar:
         rv_prior, rv_magic = _rv_def.prioridad, _rv_def.magic
         rv_val_on, rv_aj, rv_ve = False, (date(2020, 1, 1), date(2023, 12, 31)), (date(2024, 1, 1), date.today())
         if not rv_on:
-            if not ES_RUP:
+            if not ES_ESP:
                 st.caption("Sin marcar: el análisis es solo el de arriba, sin reversión.")
         else:
             _sep_filtro()
@@ -1563,7 +1678,7 @@ with st.sidebar:
                         st.caption("Sin fechas: Ajuste = primer 70 % de las velas, Verificación = último 30 % (el out-of-sample del menú 12).")
             _acc_css(_rv_lista, set(), "rv", ())
 
-    with st.expander(f"{10 if ES_RUP else 11}. Costos", expanded=False):
+    with st.expander(f"{10 if ES_ESP else 11}. Costos", expanded=False):
         with _sub():
             spread = SPREADS[_W(st).selectbox("Spread", list(SPREADS))]
             spread_fijo = _W(st).number_input("Spread fijo (unid. de precio)", 0.0, value=0.3) if spread == "fijo" else 0.0
@@ -1571,7 +1686,7 @@ with st.sidebar:
         with _sub():
             costo_extra = _W(st).number_input("Costo extra por operación (unid. de precio)", 0.0, value=0.0)
 
-    with st.expander(f"{11 if ES_RUP else 12}. Control de sobreajuste", expanded=False):
+    with st.expander(f"{11 if ES_ESP else 12}. Control de sobreajuste", expanded=False):
         oos = _W(st).slider("Out-of-sample reservado (%)", 10, 50, 30)
         azar_n = _W(st).number_input("Repeticiones del azar", 20, 500, 100, 20)
 
@@ -1579,7 +1694,7 @@ with st.sidebar:
     # ---- guardar y cargar la configuración
     st.markdown('<div class="fte">Configuración</div>', unsafe_allow_html=True)
     estado.cfg_wk = dict(_WK)
-    _nombre_auto = ("ACPTester_config_RUPTURA" if ES_RUP else f"ACPTester_config_{MEDIA}_{int(ema_c)}-{int(ema_l)}" if modo_senal == "cruce"
+    _nombre_auto = ("ACPTester_config_RUPTURA" if ES_RUP else "ACPTester_config_LIQUIDEZ" if ES_LIQ else f"ACPTester_config_{MEDIA}_{int(ema_c)}-{int(ema_l)}" if modo_senal == "cruce"
                     else f"ACPTester_config_{MEDIA}_{int(media_unica)}") + ".json"
     _cfg_bytes = cio.a_bytes(TIPO, {**_REG, "_ref_fecha": date.today().isoformat()})
     # Guarda todos los campos de la barra lateral (fuente, símbolos, período, señal, SL, TP, dinero, costos, filtros y
@@ -1616,7 +1731,7 @@ def construir_config(simbolo: str = None) -> eng.Config:
         met.validar_lotaje(lotes, *p["vol"])
     except ValueError as e:
         raise ValueError(f"{simbolo}: {e}")
-    if ES_RUP:
+    if ES_ESP:
         modo, valor = "precio", 1.0              # el SL real de cada señal lo calcula ruptura.py (la distancia va por señal)
     elif sl_modo == SL_USD:
         # dólares -> distancia de precio: US$ / (US$ por cada 1,00 de precio con este lote)
@@ -1629,7 +1744,7 @@ def construir_config(simbolo: str = None) -> eng.Config:
         modo, valor = ("pct" if sl_modo == SL_PCT else "atr"), float(sl_valor)
     return eng.Config(
         ema_corta=int(ema_c), ema_larga=int(ema_l), rr=float(rr), salida_modo=salida_modo,
-        media_tipo=("ema" if ES_RUP else TIPO), modo_senal=modo_senal, media_unica=int(media_unica),
+        media_tipo=("ema" if ES_ESP else TIPO), modo_senal=modo_senal, media_unica=int(media_unica),
         sl_modo=modo, sl_valor=valor, sl_ema_ref=sl_ema_ref, sl_ema_pct=(sl_modo == SL_EMA and sl_ema_unidad == "pct"), atr_periodo=int(atr_per),
         pullback_activo=bool(pb_on), pullback_pct=float(pb_pct), pullback_ema=pb_ema, pullback_velas=int(pb_velas),
         direccion=direccion, spread=spread, spread_fijo=float(spread_fijo), costo_extra=float(costo_extra),
@@ -1645,8 +1760,8 @@ def construir_config(simbolo: str = None) -> eng.Config:
         atr_rel_n=int(rel_n), atr_rel_min=float(rel_min) or None, atr_rel_max=float(rel_max) or None,
         sesion_activo=ses_on, sesiones=tuple(sesiones), horarios=(horarios_ses if ses_on else None),
         sin_pausa=(tuple(_sin_pausa) if ses_on else ()), cortes=(cortes_ses if ses_on else None),
-        servidor_offset_horas=(rup_offset if ES_RUP else offset if ses_on else (offset_dia if (reglas_on or vp_on or noti_on or (finde_vie_on and not finde_mant)) else None)),
-        servidor_dst_eeuu=(rup_dst if ES_RUP else dst),
+        servidor_offset_horas=(rup_offset if ES_ESP else offset if ses_on else (offset_dia if (reglas_on or vp_on or noti_on or (finde_vie_on and not finde_mant)) else None)),
+        servidor_dst_eeuu=(rup_dst if ES_ESP else dst),
         finde_mantener=bool(finde_mant), finde_no_abrir_desde=(finde_vie_ny if (not finde_mant and finde_vie_on) else None),
         reglas_activas=bool(reglas_on), capital=float(capital),
         usd_por_unidad=float(met.valor_por_unidad(p["tick_size"], p["tick_value"], lotes)),
@@ -1678,7 +1793,13 @@ def construir_config(simbolo: str = None) -> eng.Config:
         ruptura=(rup_mod.ConfigRup(
             bolsa=rup_bolsa, apertura_min=int(rup_ap), rango_min=int(rup_dur), sl_modo=rup_sl, sl_atr_x=float(rup_sl_atr), entradas_dia=int(rup_ent),
             ultima_min=int(rup_ult), cierre_min=int(rup_cie), tam_activo=bool(rup_tam_on), tam_min=float(rup_tam_min),
-            tam_max=float(rup_tam_max), tam_n=int(rup_tam_n)) if ES_RUP else None))
+            tam_max=float(rup_tam_max), tam_n=int(rup_tam_n)) if ES_RUP else None),
+        liquidez=(liq_mod.ConfigLiq(
+            liq_tz=liq_tz, liq_apertura=int(liq_ap), liq_rango_desde=int(liq_desde), liq_cierre_contado=int(liq_cc), liq_niveles=liq_niv,
+            liq_rango_min_atr=float(liq_rmin), liq_rango_max_atr=float(liq_rmax), liq_ventana_min=int(liq_vent), liq_barrida_min_atr=float(liq_bmin),
+            liq_barrida_max_atr=float(liq_bmax), liq_velas_retorno=int(liq_vret), liq_sl_margen_atr=float(liq_slm), liq_objetivo=liq_obj, liq_rr=float(liq_rrv),
+            liq_rr_min=float(liq_rrmin), liq_rr_max=float(liq_rrmax), liq_cierre_forzado=int(liq_cf), liq_max_ops_dia=int(liq_ops),
+            liq_atr_periodo=int(liq_atrp)) if ES_LIQ else None))
 
 
 def construir_rev(cfg: eng.Config):
@@ -1849,7 +1970,11 @@ with st.sidebar:
                     st.button("⚙️ Generar bot (.mq5)", disabled=True, use_container_width=True)
                 st.caption(_motivo)
             else:
-                if ES_RUP:                              # la ruptura tiene su propio generador (parte del mismo bot, con su lógica de rango y horario)
+                if ES_LIQ:                              # la toma de liquidez tiene su propio generador (parte del mismo bot, con su lógica de niveles y barrida)
+                    _mq5 = gbl.generar_mq5_liquidez(_cfg_bot, activo, _tf_bot, float(lotes), _vd_bot,
+                                                    capital=float(capital), limite_pct=float(limite_pct), nombre=_nom_bot,
+                                                    usd_por_unidad_forzado=float(vpu_forzado) if vpu_forzar else 0.0)
+                elif ES_RUP:                            # la ruptura tiene su propio generador (parte del mismo bot, con su lógica de rango y horario)
                     _mq5 = gbr.generar_mq5_ruptura(_cfg_bot, activo, _tf_bot, float(lotes), _vd_bot,
                                                    capital=float(capital), limite_pct=float(limite_pct), nombre=_nom_bot,
                                                    usd_por_unidad_forzado=float(vpu_forzado) if vpu_forzar else 0.0)
@@ -1866,7 +1991,7 @@ with st.sidebar:
                            "se niega a arrancar si el símbolo, la temporalidad, el lote o el horario del servidor no coinciden. "
                            "Compilalo en MetaEditor (F7) y probalo en demo."
                            + (" Todos los mensajes del registro de MT5 (rango del día, señales, descartes, entradas, cierre por hora) llegan también al celular: "
-                              "activá las notificaciones push en MT5 (Herramientas > Opciones > Notificaciones)." if ES_RUP else ""))
+                              "activá las notificaciones push en MT5 (Herramientas > Opciones > Notificaciones)." if ES_ESP else ""))
         except (ValueError, RuntimeError, OSError) as e:
             st.caption("No se puede generar el bot: " + str(e))
     _sep_filtro()
@@ -2679,7 +2804,7 @@ usd_R = dinero["riesgo_medio_por_operacion"] if dinero else None
 veredicto = vd.evaluar_veredicto(r, cfg_usada, meses_datos, usd_R, pdin.get("capital", 0.0),
                                  pdin.get("limite_pct", 10.0), estado.contador.n)
 sl_usd_u = tp_usd_u = 0.0
-if cfg_usada.sl_modo == "precio" and cfg_usada.ruptura is None:
+if cfg_usada.sl_modo == "precio" and cfg_usada.ruptura is None and cfg_usada.liquidez is None:
     sl_usd_u = cfg_usada.sl_valor * met.valor_por_unidad(pdin["tick_size"], pdin["tick_value"], pdin["lotes"])
     tp_usd_u = 0.0 if cfg_usada.salida_modo == "senal" else sl_usd_u * cfg_usada.rr
 _tf = globals().get("tf")
@@ -2842,6 +2967,57 @@ if getattr(cfg_usada, "ruptura", None) is not None and r["P"].rup is not None:
         st.warning(f"En el tramo out-of-sample hay solo {_est['Out-of-sample']['n']} operaciones: los porcentajes de ese tramo son una muestra débil.")
     st.caption("La comparación contra el azar no se calcula en la ruptura (las señales dependen del horario, no hay un «azar» comparable): "
                "mirá la ablación y el tramo out-of-sample.")
+
+# ------------------------------------------------------------- toma de liquidez
+if getattr(cfg_usada, "liquidez", None) is not None and r["P"].liq is not None:
+    _P_l = r["P"]
+    _n_l, _co_l = len(_P_l.c), int(r["corte"])
+    _ramos_l = [("Todo", 0, _n_l), ("In-sample", 0, _co_l), ("Out-of-sample", _co_l, _n_l)]
+    _lq = cfg_usada.liquidez
+    st.write("")
+    html(vis.titulo_seccion("Toma de liquidez",
+                            f"Apertura {liq_mod.hhmm(_lq.liq_apertura)} ({_lq.liq_tz}) · niveles: {_lq.liq_niveles.replace('_', ' ')} · ventana {_lq.liq_ventana_min} min · "
+                            f"barrida {vis.n(_lq.liq_barrida_min_atr, 2)} a {vis.n(_lq.liq_barrida_max_atr, 2)} ATR · cierre forzado {liq_mod.hhmm(_lq.liq_cierre_forzado)} · "
+                            f"{_lq.liq_max_ops_dia} operación(es) por día"))
+    _emb_l = {nom_: liq_mod.embudo(_P_l, tr, _P_l.cruces, lo_, hi_) for nom_, lo_, hi_ in _ramos_l}
+    _est_l = {nom_: liq_mod.estadisticas(_P_l, tr, lo_, hi_) for nom_, lo_, hi_ in _ramos_l}
+    _k = st.columns(3)
+    for _col, (nom_, _, _) in zip(_k, _ramos_l):
+        with _col:
+            _e = _emb_l[nom_]
+            html(vis.kpi(f"Barridas válidas · {nom_}", f"{_e['tomadas']} tomadas de {_e['validas']}",
+                         f"{_e['dias']} días de mercado · {_e['validos']} evaluados · {_e['sin_apertura'] + _e['sin_historial'] + _e['sin_previo']} saltados · "
+                         f"{_est_l[nom_]['ambiguas']} ambiguas", vis.AZUL, 120))
+    _FILAS_L = [("Días de mercado con datos", "dias"), ("Saltados: falta la vela de apertura (feriado, hueco)", "sin_apertura"),
+                ("Saltados: sin historia para el ATR diario", "sin_historial"), ("Saltados: sin rango previo / día anterior completo", "sin_previo"),
+                ("Días evaluados", "validos"), ("Niveles descartados por tamaño del rango", "tamano"),
+                ("Barridas demasiado largas (era una ruptura)", "larga"), ("Sin volver a cerrar adentro a tiempo", "sin_retorno"),
+                ("Volvió pero sin llegar a la barrida mínima", "corta"), ("Confirmadas fuera del horario", "hora"),
+                ("Barridas válidas", "validas"), ("Descartadas por RR insuficiente", "rr"), ("Operaciones tomadas", "tomadas")]
+    st.dataframe(pd.DataFrame({nom_: [int(_emb_l[nom_][k_]) for _, k_ in _FILAS_L] for nom_, _, _ in _ramos_l},
+                              index=[t_ for t_, _ in _FILAS_L]), use_container_width=True)
+    st.caption("Los días incompletos (feriados, huecos, sin historia para el ATR) se saltan y se cuentan aparte. Las etapas de barrida cuentan niveles, no días: "
+               "un día puede tener más de un nivel barrido. Una vela que toca el SL y el TP a la vez cuenta como SL y queda como ambigua.")
+    _SAL_L = {"tp": "Llegaron al TP", "sl": "Salieron por SL", "cierre_forzado": "Cierre forzado", "be": "Breakeven", "tiempo": "Cierre por tiempo",
+              "parcial": "Cierre parcial total", "parc_sl": "SL después del parcial", "finde": "Fin de semana", "noticia": "Noticias"}
+    _mot_l = [m_ for m_ in _SAL_L if any(m_ in _est_l[n_]["salidas"] for n_, _, _ in _ramos_l)] + \
+             sorted({m_ for n_, _, _ in _ramos_l for m_ in _est_l[n_]["salidas"]} - set(_SAL_L))
+    if _mot_l:
+        _fs = {_SAL_L.get(m_, m_): [(f"{_est_l[n_]['salidas'][m_]['n']} · {vis.n(_est_l[n_]['salidas'][m_]['R_medio'], 2, True)} R"
+                                     if m_ in _est_l[n_]["salidas"] else "0") for n_, _, _ in _ramos_l] for m_ in _mot_l}
+        st.dataframe(pd.DataFrame(_fs, index=[n_ for n_, _, _ in _ramos_l]).T, use_container_width=True)
+        st.caption("Cada celda: cantidad de operaciones · R medio de esas operaciones.")
+        _ls = {}
+        for _grp, _tit in (("niveles", {"rango_previo": "Nivel: rango previo", "dia_anterior": "Nivel: día anterior"}), ("lados", {"largos": "Largos", "cortos": "Cortos"})):
+            for _kk, _nom in _tit.items():
+                _ls[_nom] = []
+                for n_, _, _ in _ramos_l:
+                    _x = _est_l[n_][_grp].get(_kk)
+                    _ls[_nom].append(f"{_x['n']} op. · {vis.n(_x['ganadoras_%'], 1)} % ganadoras · {vis.n(_x['R_total'], 1, True)} R" if _x else "0 op.")
+        st.dataframe(pd.DataFrame(_ls, index=[n_ for n_, _, _ in _ramos_l]).T, use_container_width=True)
+    if _est_l["Out-of-sample"]["n"] < 30:
+        st.warning(f"En el tramo out-of-sample hay solo {_est_l['Out-of-sample']['n']} operaciones: los porcentajes de ese tramo son una muestra débil.")
+    st.caption("La comparación contra el azar usa entradas al azar dentro de la misma ventana horaria, con el SL y el RR sacados de las operaciones reales y el mismo cierre forzado.")
 
 # ------------------------------------------------------------- reversión a la media (sola)
 _rev = estado.get("rev")

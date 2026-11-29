@@ -94,6 +94,12 @@ def _senal_txt(cfg) -> str:
         import ruptura as _rup
         _bo = _rup.BOLSAS[rp.bolsa]
         return f"la ruptura del rango de apertura de {_bo['nombre']} (<b>{_h(rp.apertura_min)}-{_h(rp.apertura_min + rp.rango_min)}</b>, hora de {_bo['corto']})"
+    lq = getattr(cfg, "liquidez", None)
+    if lq is not None:
+        _h = lambda m: f"{int(m) // 60:02d}:{int(m) % 60:02d}"
+        _niv = {"rango_previo": "el rango previo", "dia_anterior": "el máximo / mínimo del día anterior", "ambos": "el rango previo y el día anterior"}[lq.liq_niveles]
+        return (f"la toma de liquidez de {_niv} en la apertura de las <b>{_h(lq.liq_apertura)}</b> (hora de {lq.liq_tz}): una barrida de "
+                f"{lq.liq_barrida_min_atr:g} a {lq.liq_barrida_max_atr:g} ATR diarios seguida de un cierre de vuelta adentro")
     tipo = getattr(cfg, "media_tipo", "ema").upper()
     if getattr(cfg, "modo_senal", "cruce") == "precio":
         return f"el cruce del precio con la {tipo} <b>{cfg.media_unica}</b>"
@@ -136,6 +142,12 @@ def describir(cfg, simbolo: str, tf: str, ini, fin, meses: float, lotes: float, 
                    f"{_h(rp.ultima_min)} y cierre forzado {_h(rp.cierre_min)} (hora de {__import__('ruptura').BOLSAS[rp.bolsa]['corto']})")
         if rp.tam_activo:
             gestion += f", solo con rango de {n(rp.tam_min, 1)} a {n(rp.tam_max, 1)} veces el promedio de los últimos {rp.tam_n} días"
+    elif getattr(cfg, "liquidez", None) is not None:
+        lq = cfg.liquidez
+        _h = lambda m: f"{int(m) // 60:02d}:{int(m) % 60:02d}"
+        _obj = {"extremo_opuesto": "TP en el extremo opuesto del rango", "mitad_rango": "TP en la mitad del rango", "rr": f"TP a 1:{n(lq.liq_rr, 1)}"}[lq.liq_objetivo]
+        gestion = (f"SL {n(lq.liq_sl_margen_atr, 2)} ATR más allá de la mecha, {_obj}, RR mínimo {n(lq.liq_rr_min, 1)}"
+                   f"{'' if not lq.liq_rr_max else ', tope ' + n(lq.liq_rr_max, 1)}, hasta {lq.liq_max_ops_dia} operación(es) por día y cierre forzado {_h(lq.liq_cierre_forzado)} (hora de {lq.liq_tz})")
     elif cfg.salida_modo == "senal":
         if cfg.modo_senal == "precio":
             sal = f"sin TP fijo: se sale al cierre de la primera vela que cierra del otro lado de la media {cfg.media_unica}"
@@ -339,7 +351,7 @@ def evaluar_veredicto(r: dict, cfg, meses_datos: float, usd_por_R: Optional[floa
     P = r["P"]
     dist_m = float(np.mean(P.dist)) if len(P.dist) else 0.0
     sp_pct = 100 * float(np.mean(P.sp)) / dist_m if dist_m > 0 else float("nan")
-    if cfg.ruptura is not None and len(tr):         # la ruptura tiene SL distinto en cada día y solo en las velas de señal: se mide sobre las operaciones reales
+    if (cfg.ruptura is not None or cfg.liquidez is not None) and len(tr):         # la ruptura y la liquidez tienen SL distinto en cada día y solo en las velas de señal: se mide sobre las operaciones reales
         _ii = tr["i"].to_numpy().astype(int)
         _d = tr["dist"].to_numpy().astype(float)
         _ok = np.isfinite(_d) & (_d > 0)

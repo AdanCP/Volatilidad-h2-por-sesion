@@ -46,6 +46,7 @@ class Config:
     sl_ema_ref: str = "larga"       # con sl_modo "ema": "cruce" (punto medio de las dos medias: el nivel del cruce), "corta" o "larga" (en modo precio, la unica media)
     atr_periodo: int = 14
     direccion: str = "ambas"        # "ambas" | "largos" | "cortos"
+    liquidez: object = None         # liquidez.ConfigLiq: estrategia de toma de liquidez en la apertura (solo la usa esa pagina; None = la de siempre)
     ruptura: object = None          # ruptura.ConfigRup: estrategia de ruptura del rango de apertura de NY (solo la usa esa pagina; None = la de siempre)
     # entrada en pullback (opcional: apagado = entrada al cierre del cruce, como siempre)
     pullback_activo: bool = False
@@ -385,6 +386,10 @@ class Config:
             raise ValueError("Direccion invalida.")
         if self.ruptura is not None:
             self.ruptura.validar(self)
+        if self.liquidez is not None:
+            if self.ruptura is not None:
+                raise ValueError("Ruptura y toma de liquidez no se combinan: son estrategias aparte.")
+            self.liquidez.validar(self)
         if self.spread not in ("vela", "mediana", "fijo", "ninguno"):
             raise ValueError("Modo de spread invalido.")
         if self.sesion_activo and self.servidor_offset_horas is None:
@@ -457,6 +462,7 @@ class Preparado:
     bloq_vie: Optional[np.ndarray] = None   # True en las velas del viernes desde la hora en que ya no se abren operaciones (solo con ese campo)
     noti: Optional[dict] = None             # noticias (solo con noticias_activo): mascaras ent / ov / cierre, eventos, detectadas por año y avisos
     re: Optional[dict] = None               # datos de la reentrada (solo con reentrada_activa): ok de filtros por lado, sesion, ADX y DI
+    liq: Optional[dict] = None              # toma de liquidez (solo con Config.liquidez): señales, TP por señal, mascaras de horario, grupos por dia y tabla de dias
     rup: Optional[dict] = None              # ruptura del rango de apertura (solo con Config.ruptura): mascaras de horario, grupos por dia y tabla de dias
 
 
@@ -637,6 +643,21 @@ def preparar(df: pd.DataFrame, cfg: Config) -> Preparado:
         if cfg.atr_activo and cfg.atr_rel_n:
             warm = max(warm, cfg.atr_rel_n + cfg.atr_periodo)
 
+    liq = None
+    if cfg.liquidez is not None:                 # toma de liquidez: las señales, el SL y el TP de cada una vienen de liquidez.py (el resto del motor es el mismo)
+        import liquidez as liq_
+        liq = liq_.senales(df, cfg, cfg.liquidez, _spread(df, cfg), atr)
+        sube, baja, dist = liq["sube"], liq["baja"], liq["dist"]
+        warm = 1
+        if cfg.sma_activo:
+            warm = max(warm, cfg.sma_periodo + max(cfg.sma_pendiente_n, 0))
+        if cfg.adx_activo:
+            warm = max(warm, 2 * cfg.adx_periodo + max(cfg.adx_creciente_n, 0) + 1)
+        if cfg.rango_activo:
+            warm = max(warm, cfg.rango_ventana + 1)
+        if cfg.atr_activo and cfg.atr_rel_n:
+            warm = max(warm, cfg.atr_rel_n + cfg.atr_periodo)
+
     sma = ind.sma(c, cfg.sma_periodo) if cfg.sma_activo else None
     tm, tm_aviso = {}, []
     for k in ("tm1", "tm2"):
@@ -768,6 +789,8 @@ def preparar(df: pd.DataFrame, cfg: Config) -> Preparado:
         motivo = None
         if rup is not None and rup["pre"][i] is not None:
             motivo = rup["pre"][i]                                    # ruptura: fuera de la ultima entrada, rango fuera de tamaño o sin historial
+        elif liq is not None and liq["pre"][i] is not None:
+            motivo = liq["pre"][i]                                    # toma de liquidez: RR insuficiente
         elif not cfg.pb_efectivo() and ((bloq_vie is not None and bloq_vie[i]) or (fs is not None and fs[i] == i)):
             motivo = "viernes"                                        # (con pullback se mira al ejecutar: se cancela la orden) / la ultima vela de la semana no abre
         elif cfg.sesion_activo and not cfg.pb_efectivo() and not ok_ses[i]:    # con pullback la sesion se mira al ejecutar
@@ -796,7 +819,7 @@ def preparar(df: pd.DataFrame, cfg: Config) -> Preparado:
     return Preparado(h, l, c, sp, atr, dist, df.index, cruces, 100 * float((raw == 0).mean()),
                      ema_c, ema_l, sube, baja, ok_ses if (cfg.pb_efectivo() and cfg.sesion_activo) else None,
                      claves_dia(df.index, cfg) if cfg.reglas_activas else None, diff,
-                     sl_ref, sl_off, tuple(tm_aviso), vp, fs, bloq_vie, noti=noti, re=re, rup=rup)
+                     sl_ref, sl_off, tuple(tm_aviso), vp, fs, bloq_vie, noti=noti, re=re, rup=rup, liq=liq)
 
 
 def pb_de(cfg: Config):
@@ -1347,7 +1370,7 @@ def simular(P: Preparado, señales, rr: float, costo_extra: float = 0.0, pb=None
             if e_["n"] >= grupo["max"]:
                 gcont["dia_lleno"] += 1
                 continue
-            if lado == e_["lado"] or not e_["sl"]:
+            if not grupo.get("cualquiera") and (lado == e_["lado"] or not e_["sl"]):     # (toma de liquidez: cualquier lado, hasta el maximo del dia)
                 gcont["no_contra"] += 1
                 continue
         if ct:
@@ -1534,6 +1557,9 @@ def ejecutar(P: Preparado, cfg: Config, lo: int = 0, hi: Optional[int] = None) -
     señales = [(i, lado) for i, lado, m in en_rango if m is None]
     pb = pb_de(cfg)
     extra = {} if P.rup is None else {"hcierre": P.rup["hcierre"], "grupo": {"id": P.rup["grupo"], "max": cfg.ruptura.entradas_dia}}    # solo la ruptura
+    if P.liq is not None:                                                                                                                  # solo la toma de liquidez
+        extra = {"hcierre": P.liq["hcierre"], "tp_dist": P.liq["tp_dist"],
+                 "grupo": {"id": P.liq["grupo"], "max": cfg.liquidez.liq_max_ops_dia, "cualquiera": True}}
     tr, ign = simular(P, señales, cfg.rr, cfg.costo_extra, pb, cfg.salida_modo, cuenta_de(P, cfg), be_de(cfg), parcial_de(cfg), reent_de(cfg), tstop_de(cfg), noti_de(cfg), **extra)
     return Resultado(tr, descartes, len(en_rango), len(señales), ign, dict(tr.attrs.get("pb", {})) if pb else {},
                      dict(tr.attrs.get("cuenta", {})))

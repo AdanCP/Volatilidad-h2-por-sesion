@@ -116,6 +116,35 @@ def informe(r: dict, cfg, simbolo: str, pdin: dict, meta: dict, veredicto: dict 
         L += [""]
         L += ["_La comparación contra el azar no se calcula en la ruptura._", ""]
 
+    if getattr(cfg, "liquidez", None) is not None and getattr(P, "liq", None) is not None:
+        import liquidez as _liq
+        _lq = cfg.liquidez
+        _n = len(P.c)
+        _co = int(r.get("corte", int(_n * 0.7)))
+        _ram = [("Todo", 0, _n), ("In-sample", 0, _co), ("Out-of-sample", _co, _n)]
+        _e = {k: _intentar(_liq.embudo, P, tr, P.cruces, lo, hi) for k, lo, hi in _ram}
+        _s = {k: _intentar(_liq.estadisticas, P, tr, lo, hi) for k, lo, hi in _ram}
+        L += ["### Toma de liquidez", "",
+              f"Apertura {_liq.hhmm(_lq.liq_apertura)} (hora de {_lq.liq_tz}), niveles: {_lq.liq_niveles}; ventana de {_lq.liq_ventana_min} min, barrida de "
+              f"{_lq.liq_barrida_min_atr:g} a {_lq.liq_barrida_max_atr:g} ATR diarios (ATR de {_lq.liq_atr_periodo} sesiones de contado cerradas), "
+              f"vuelta adentro en {_lq.liq_velas_retorno} velas; cierre forzado {_liq.hhmm(_lq.liq_cierre_forzado)}. Los días incompletos (feriados, huecos, sin historia para el ATR) "
+              "se saltan y se cuentan aparte. Una vela que toca el SL y el TP a la vez cuenta como SL.", "",
+              "**Embudo (días y barridas)**", "",
+              _tabla(pd.DataFrame({k: v for k, v in _e.items()}), 0, "etapa"), "",
+              "_Etapas: `tamano` = rango fuera del tamaño pedido; `larga` = barrida demasiado larga (era una ruptura); `sin_retorno` = no volvió a cerrar adentro a tiempo; "
+              "`corta` = no llegó a la barrida mínima; `hora` = confirmó fuera del horario; `validas` = barridas completas; `rr` = descartadas por RR insuficiente; "
+              "`tomadas` = operaciones abiertas._", "",
+              "**Operaciones por tramo** (cantidad y R medio por tipo de salida; ambiguas = la misma vela toca SL y TP)", ""]
+        for k, v in _s.items():
+            L += [f"- {k}: " + (v.get("_error") if "_error" in v else
+                                 f"{v['n']} operaciones ({v.get('ambiguas', 0)} ambiguas); " + "; ".join(f"{m}: {x['n']} (R medio {_v(x['R_medio'], 2)})" for m, x in v["salidas"].items()))]
+        L += ["", "**Por tipo de nivel y por lado (todo el período)**", ""]
+        _v0 = _s["Todo"]
+        if "_error" not in _v0:
+            for nom, d_ in list(_v0.get("niveles", {}).items()) + list(_v0.get("lados", {}).items()):
+                L += [f"- {nom}: {d_['n']} operaciones, {d_['ganadoras_%']:.0f}% ganadoras, R total {_v(d_['R_total'], 2)}"]
+        L += [""]
+
     # ---- datos y corrida
     L += ["## 2. Datos y corrida", ""]
     datos = {"Símbolo": simbolo, "Fuente de datos": meta.get("fuente"), "Temporalidad": meta.get("tf"),
@@ -280,6 +309,9 @@ def informe(r: dict, cfg, simbolo: str, pdin: dict, meta: dict, veredicto: dict 
           "- Cuantas más pruebas se hacen sobre los mismos datos, más probable es que un resultado bueno sea azar.", ""]
 
     # ---- operaciones y tabla de resultados en CSV
+    if len(tr) and getattr(cfg, "liquidez", None) is not None and getattr(P, "liq", None) is not None and "señal" in tr:
+        import liquidez as _liq                    # toma de liquidez: nivel barrido, mecha, rango en ATR, minutos desde la apertura, RR y motivo de salida
+        tr = _liq.columnas_trades(P, tr)
     csv_ops = tr.to_csv(index=False) if len(tr) else "sin operaciones\n"
     return "\n".join(L), csv_ops, t.to_csv()
 
